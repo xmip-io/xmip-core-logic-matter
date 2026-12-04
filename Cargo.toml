@@ -3,7 +3,7 @@ name = "xmip-core-logic-matter"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-repository = "https://github.com/IlleNilsson/xmip-core-logic-matter"
+repository = "https://github.com/xmip-io/xmip-core-logic-matter"
 description = "Matter logic technology: an endpoint, cluster and command path in a TLV invoke request becomes a named operation with TLV arguments, and a result or status becomes an invoke response again. A xmip-core-logic technology."
 publish.workspace = true
 
