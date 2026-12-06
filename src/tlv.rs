@@ -141,11 +141,12 @@ pub fn encode(element: &Element) -> Vec<u8> {
 /// One element, and nothing after it.
 ///
 /// # Errors
-/// The bytes end inside an element, open a container they never close, use an
-/// element type the specification does not define, or go on past the element.
+/// The bytes end inside an element, open a container they never close, nest
+/// containers past the depth Xmip reads (`codec::depth`), use an element type
+/// the specification does not define, or go on past the element.
 pub fn decode(bytes: &[u8]) -> Result<Element, TlvError> {
     let mut cursor = Cursor::new(bytes);
-    let element = element(&mut cursor)?
+    let element = element(&mut cursor, 0)?
         .ok_or_else(|| TlvError::new(0, "an end-of-container opens the bytes"))?;
     if !cursor.is_empty() {
         return Err(TlvError::new(
@@ -290,8 +291,9 @@ fn signed(cursor: &mut Cursor<'_>, width: usize) -> Result<i64, TlvError> {
     Ok(i64::from_le_bytes(buffer))
 }
 
-/// The element at the cursor; `None` is an end-of-container.
-fn element(cursor: &mut Cursor<'_>) -> Result<Option<Element>, TlvError> {
+/// The element at the cursor, `depth` containers down; `None` is an
+/// end-of-container.
+fn element(cursor: &mut Cursor<'_>, depth: usize) -> Result<Option<Element>, TlvError> {
     let start = cursor.position();
     let control = cursor.byte().map_err(refused(start))?;
     if control == END_OF_CONTAINER {
@@ -316,9 +318,9 @@ fn element(cursor: &mut Cursor<'_>) -> Result<Option<Element>, TlvError> {
         }
         0x10..=0x13 => Value::Octets(string(cursor, 1 << (element_type - 0x10))?.to_vec()),
         0x14 => Value::Null,
-        0x15 => Value::Structure(container(cursor, start)?),
-        0x16 => Value::Array(container(cursor, start)?),
-        0x17 => Value::List(container(cursor, start)?),
+        0x15 => Value::Structure(container(cursor, start, depth + 1)?),
+        0x16 => Value::Array(container(cursor, start, depth + 1)?),
+        0x17 => Value::List(container(cursor, start, depth + 1)?),
         other => {
             return Err(TlvError::new(
                 start,
@@ -365,7 +367,16 @@ fn string<'a>(cursor: &mut Cursor<'a>, width: usize) -> Result<&'a [u8], TlvErro
     cursor.take(length).map_err(refused(cursor.position()))
 }
 
-fn container(cursor: &mut Cursor<'_>, opened_at: usize) -> Result<Vec<Element>, TlvError> {
+/// The members of a container opened at `opened_at`, `depth` containers
+/// down: refused past the estate's depth (`codec::depth`), since every
+/// level is a call deeper and how deep a message nests is its sender's to
+/// choose.
+fn container(
+    cursor: &mut Cursor<'_>,
+    opened_at: usize,
+    depth: usize,
+) -> Result<Vec<Element>, TlvError> {
+    codec::depth::within(depth, "a Matter TLV element").map_err(refused(opened_at))?;
     let mut members = Vec::new();
     loop {
         if cursor.is_empty() {
@@ -374,7 +385,7 @@ fn container(cursor: &mut Cursor<'_>, opened_at: usize) -> Result<Vec<Element>, 
                 "the container opened here is never closed",
             ));
         }
-        match element(cursor)? {
+        match element(cursor, depth)? {
             Some(member) => members.push(member),
             None => return Ok(members),
         }
@@ -452,6 +463,39 @@ mod tests {
                 "the container opened here is never closed"
             ))
         );
+    }
+
+    /// `levels` anonymous arrays, each the only member of the one before.
+    fn arrays(levels: usize) -> Vec<u8> {
+        [vec![0x16; levels], vec![END_OF_CONTAINER; levels]].concat()
+    }
+
+    #[test]
+    fn containers_nested_past_the_estates_depth_are_refused_where_the_last_opened() {
+        let deepest = codec::depth::MAX_DEPTH;
+        let read = decode(&arrays(deepest)).expect("as deep as Xmip reads");
+        let mut levels = 0;
+        let mut inner = &read;
+        while let Some([only]) = inner.members() {
+            (inner, levels) = (only, levels + 1);
+        }
+        assert_eq!(
+            levels,
+            deepest - 1,
+            "every array but the innermost holds one"
+        );
+
+        // A message opening a container in a container, a byte a level: each
+        // was read a call deeper, until the node's stack ran out.
+        for opened in [deepest + 1, 200_000] {
+            assert_eq!(
+                decode(&arrays(opened)),
+                Err(TlvError::new(
+                    deepest,
+                    "a Matter TLV element nests past the 64 levels Xmip reads"
+                ))
+            );
+        }
     }
 
     #[test]
