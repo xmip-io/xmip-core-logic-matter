@@ -1,6 +1,6 @@
 # xmip-core-logic-matter
 
-Matter logic technology: an endpoint, cluster and command path in a TLV invoke request becomes a named operation with TLV arguments, and a result or status becomes an invoke response again. A technology of [xmip-core-logic](https://github.com/xmip-io/xmip-core-logic).
+Matter logic technology: an endpoint, cluster and command path in a TLV (Tag-Length-Value) invoke request becomes a named operation with TLV arguments, and a result or status becomes an invoke response again. A technology of [xmip-core-logic](https://github.com/xmip-io/xmip-core-logic).
 
 ## Verification
 
