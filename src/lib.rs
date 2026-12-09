@@ -209,7 +209,8 @@ fn path_of(invocation: &Invocation) -> Result<CommandPath, LogicError> {
         .ok_or_else(|| LogicError::new("the invocation names no endpoint"))?;
     let endpoint = endpoint
         .parse()
-        .map_err(|_| LogicError::new(format!("endpoint {endpoint:?} is not a number")))?;
+        .ok()
+        .ok_or_else(|| LogicError::new(format!("endpoint {endpoint:?} is not a number")))?;
     let cluster = cluster_id(&invocation.operation.service)?;
     Ok(CommandPath {
         endpoint,
@@ -234,8 +235,7 @@ fn parameters_of(command: &CommandData, request: &InvokeRequest) -> Vec<Header> 
 
 /// Command fields as a Stream: the structure's bytes, or none.
 fn stream_of(model: &Stream, fields: Option<&Element>) -> Stream {
-    let bytes = fields.map_or_default(tlv::encode);
-    Stream::new(model.id(), bytes, Some(MEDIA_TYPE.to_string()))
+    message(model, fields.map_or_default(tlv::encode))
 }
 
 /// A Stream as command fields: none when empty, else its TLV structure.
@@ -291,8 +291,8 @@ fn status_of(fault: &Fault) -> Result<Status, LogicError> {
     Ok(Status { general, cluster })
 }
 
-fn message(id: &Stream, bytes: Vec<u8>) -> Stream {
-    Stream::new(id.id(), bytes, Some(MEDIA_TYPE.to_string()))
+fn message(model: &Stream, bytes: Vec<u8>) -> Stream {
+    Stream::new(model.id(), bytes, Some(MEDIA_TYPE.to_string()))
 }
 
 fn headers(opcode: &str) -> Vec<Header> {
