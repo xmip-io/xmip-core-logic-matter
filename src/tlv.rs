@@ -158,10 +158,9 @@ pub fn decode(bytes: &[u8]) -> Result<Element, TlvError> {
 }
 
 fn write(element: &Element, out: &mut Vec<u8>) {
-    let (control, tag_bytes) = tag_bytes(element.tag);
     let control_at = out.len();
-    out.push(control);
-    out.extend_from_slice(&tag_bytes);
+    out.push(0);
+    let tag_control = write_tag(element.tag, out);
     let element_type = match &element.value {
         Value::Signed(n) => write_signed(*n, out),
         Value::Unsigned(n) => write_unsigned(*n, out),
@@ -182,34 +181,39 @@ fn write(element: &Element, out: &mut Vec<u8>) {
         Value::Array(members) => write_container(members, out, 0x16),
         Value::List(members) => write_container(members, out, 0x17),
     };
-    out[control_at] |= element_type;
+    out[control_at] = tag_control | element_type;
 }
 
-fn tag_bytes(tag: Tag) -> (u8, Vec<u8>) {
+/// The tag's bytes onto `out`; returns the control byte's high three bits.
+fn write_tag(tag: Tag, out: &mut Vec<u8>) -> u8 {
     match tag {
-        Tag::Anonymous => (0x00, Vec::new()),
-        Tag::Context(n) => (0x20, vec![n]),
-        Tag::Common(n) => profile_tag(0x40, n),
-        Tag::Implicit(n) => profile_tag(0x80, n),
+        Tag::Anonymous => 0x00,
+        Tag::Context(n) => {
+            out.push(n);
+            0x20
+        }
+        Tag::Common(n) => write_tag_number(0x40, n, out),
+        Tag::Implicit(n) => write_tag_number(0x80, n, out),
         Tag::FullyQualified {
             vendor,
             profile,
             number,
         } => {
-            let (control, number_bytes) = profile_tag(0xC0, number);
-            let mut bytes = vendor.to_le_bytes().to_vec();
-            bytes.extend_from_slice(&profile.to_le_bytes());
-            bytes.extend_from_slice(&number_bytes);
-            (control, bytes)
+            out.u16_le(vendor);
+            out.u16_le(profile);
+            write_tag_number(0xC0, number, out)
         }
     }
 }
 
-fn profile_tag(short_control: u8, number: u32) -> (u8, Vec<u8>) {
-    match u16::try_from(number) {
-        Ok(short) => (short_control, short.to_le_bytes().to_vec()),
-        Err(_) => (short_control + 0x20, number.to_le_bytes().to_vec()),
+/// A tag number in two bytes where it fits, else four: the tag control.
+fn write_tag_number(short_control: u8, number: u32, out: &mut Vec<u8>) -> u8 {
+    if let Ok(short) = u16::try_from(number) {
+        out.u16_le(short);
+        return short_control;
     }
+    out.u32_le(number);
+    short_control + 0x20
 }
 
 /// The narrowest of one, two, four or eight little-endian bytes that holds
@@ -239,7 +243,7 @@ fn write_unsigned(n: u64, out: &mut Vec<u8>) -> u8 {
 /// The length prefix and the bytes; returns the width's offset into the
 /// element type, 0 to 3.
 fn write_length(bytes: &[u8], out: &mut Vec<u8>) -> u8 {
-    let length = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    let length = bytes.len();
     let width = if let Ok(v) = u8::try_from(length) {
         out.push(v);
         0
@@ -250,7 +254,8 @@ fn write_length(bytes: &[u8], out: &mut Vec<u8>) -> u8 {
         out.u32_le(v);
         2
     } else {
-        out.u64_le(length);
+        // A usize is at most 64 bits wide: the eight bytes hold any length.
+        out.u64_le(length as u64);
         3
     };
     out.extend_from_slice(bytes);
@@ -281,12 +286,8 @@ fn unsigned(cursor: &mut Cursor<'_>, width: usize) -> Result<u64, TlvError> {
 /// `width` little-endian bytes, sign-extended.
 fn signed(cursor: &mut Cursor<'_>, width: usize) -> Result<i64, TlvError> {
     let bytes = cursor.take(width).map_err(refused(cursor.position()))?;
-    let fill = if bytes.last().is_some_and(|b| b & 0x80 != 0) {
-        0xFF
-    } else {
-        0x00
-    };
-    let mut buffer = [fill; 8];
+    let negative = bytes.last().is_some_and(|b| b & 0x80 != 0);
+    let mut buffer = [if negative { 0xFF } else { 0x00 }; 8];
     buffer[..width].copy_from_slice(bytes);
     Ok(i64::from_le_bytes(buffer))
 }
@@ -311,10 +312,9 @@ fn element(cursor: &mut Cursor<'_>, depth: usize) -> Result<Option<Element>, Tlv
         0x0C..=0x0F => {
             let at = cursor.position();
             let bytes = string(cursor, 1 << (element_type - 0x0C))?;
-            Value::Utf8(
-                String::from_utf8(bytes.to_vec())
-                    .map_err(|_| TlvError::new(at, "the string is not UTF-8"))?,
-            )
+            let text =
+                str::from_utf8(bytes).map_err(|_| TlvError::new(at, "the string is not UTF-8"))?;
+            Value::Utf8(text.to_owned())
         }
         0x10..=0x13 => Value::Octets(string(cursor, 1 << (element_type - 0x10))?.to_vec()),
         0x14 => Value::Null,
@@ -398,7 +398,8 @@ mod tests {
 
     fn round_trip(element: &Element) -> Vec<u8> {
         let bytes = encode(element);
-        assert_eq!(&decode(&bytes).expect("decode"), element, "{bytes:02X?}");
+        let decoded = decode(&bytes).expect("what was encoded should decode");
+        assert_eq!(&decoded, element, "{bytes:02X?}");
         bytes
     }
 
@@ -473,7 +474,7 @@ mod tests {
     #[test]
     fn containers_nested_past_the_estates_depth_are_refused_where_the_last_opened() {
         let deepest = codec::depth::MAX_DEPTH;
-        let read = decode(&arrays(deepest)).expect("as deep as Xmip reads");
+        let read = decode(&arrays(deepest)).expect("as deep as Xmip reads should decode");
         let mut levels = 0;
         let mut inner = &read;
         while let Some([only]) = inner.members() {
@@ -522,7 +523,9 @@ mod tests {
             Err(TlvError::new(2, "bytes continue past the element"))
         );
         assert_eq!(
-            decode(&[0x18]).expect_err("an end").to_string(),
+            decode(&[0x18])
+                .expect_err("an end-of-container alone should be refused")
+                .to_string(),
             "an end-of-container opens the bytes at offset 0"
         );
     }

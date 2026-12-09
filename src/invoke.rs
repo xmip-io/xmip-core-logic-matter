@@ -222,7 +222,7 @@ fn flag(message: &Element, tag: u8) -> bool {
     message
         .member(tag)
         .and_then(Element::as_bool)
-        .unwrap_or(false)
+        .unwrap_or_default()
 }
 
 fn revision(message: &Element) -> Result<u8, InvokeError> {
@@ -359,6 +359,8 @@ mod tests {
         command: 0x02,
     };
 
+    const DECODED: &str = "what was encoded should decode";
+
     fn level_fields() -> Element {
         Element::new(
             Tag::Anonymous,
@@ -386,13 +388,13 @@ mod tests {
             revision: INTERACTION_MODEL_REVISION,
         };
         let bytes = request.encode();
-        assert_eq!(InvokeRequest::decode(&bytes).expect("decode"), request);
+        assert_eq!(InvokeRequest::decode(&bytes).expect(DECODED), request);
         let bare = InvokeRequest::of(CommandData {
             path: TOGGLE,
             fields: None,
             command_ref: None,
         });
-        assert_eq!(InvokeRequest::decode(&bare.encode()).expect("decode"), bare);
+        assert_eq!(InvokeRequest::decode(&bare.encode()).expect(DECODED), bare);
     }
 
     #[test]
@@ -421,7 +423,7 @@ mod tests {
             command_ref: Some(1),
         });
         assert_eq!(
-            InvokeResponse::decode(&status.encode()).expect("decode"),
+            InvokeResponse::decode(&status.encode()).expect(DECODED),
             status
         );
         let command = InvokeResponse::of(Answer::Command(CommandData {
@@ -430,7 +432,7 @@ mod tests {
             command_ref: None,
         }));
         assert_eq!(
-            InvokeResponse::decode(&command.encode()).expect("decode"),
+            InvokeResponse::decode(&command.encode()).expect(DECODED),
             command
         );
     }
