@@ -127,12 +127,12 @@ impl InvokeRequest {
         }
     }
 
-    /// The message as bytes.
+    /// The message as bytes, its fields moved into them, never copied.
     #[must_use]
-    pub fn encode(&self) -> Vec<u8> {
+    pub fn encode(self) -> Vec<u8> {
         let commands = self
             .commands
-            .iter()
+            .into_iter()
             .map(|command| Element::new(Tag::Anonymous, command_data(command)))
             .collect();
         tlv::encode(&Element::new(
@@ -151,12 +151,12 @@ impl InvokeRequest {
     /// # Errors
     /// The bytes are not TLV, or not an invoke request.
     pub fn decode(bytes: &[u8]) -> Result<Self, InvokeError> {
-        let message = tlv::decode(bytes)?;
+        let mut message = tlv::decode(bytes)?;
         let commands = message
-            .member(2)
-            .and_then(Element::members)
+            .take_member(2)
+            .and_then(Element::into_members)
             .ok_or_else(|| shape("the invoke request has no InvokeRequests"))?
-            .iter()
+            .into_iter()
             .map(read_command_data)
             .collect::<Result<_, _>>()?;
         Ok(Self {
@@ -179,12 +179,12 @@ impl InvokeResponse {
         }
     }
 
-    /// The message as bytes.
+    /// The message as bytes, its fields moved into them, never copied.
     #[must_use]
-    pub fn encode(&self) -> Vec<u8> {
+    pub fn encode(self) -> Vec<u8> {
         let answers = self
             .answers
-            .iter()
+            .into_iter()
             .map(|answer| Element::new(Tag::Anonymous, answer_value(answer)))
             .collect();
         tlv::encode(&Element::new(
@@ -202,12 +202,12 @@ impl InvokeResponse {
     /// # Errors
     /// The bytes are not TLV, or not an invoke response.
     pub fn decode(bytes: &[u8]) -> Result<Self, InvokeError> {
-        let message = tlv::decode(bytes)?;
+        let mut message = tlv::decode(bytes)?;
         let answers = message
-            .member(1)
-            .and_then(Element::members)
+            .take_member(1)
+            .and_then(Element::into_members)
             .ok_or_else(|| shape("the invoke response has no InvokeResponses"))?
-            .iter()
+            .into_iter()
             .map(read_answer)
             .collect::<Result<_, _>>()?;
         Ok(Self {
@@ -222,9 +222,13 @@ fn flag(message: &Element, tag: u8) -> bool {
     message
         .member(tag)
         .and_then(Element::as_bool)
-        .unwrap_or(false)
+        .unwrap_or_default()
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a TryFromIntError says only that the value does not fit, which the refusal says"
+)]
 fn revision(message: &Element) -> Result<u8, InvokeError> {
     let revision = message
         .member(REVISION_TAG)
@@ -241,10 +245,10 @@ fn command_path(path: CommandPath) -> Value {
     ])
 }
 
-fn command_data(command: &CommandData) -> Value {
+fn command_data(command: CommandData) -> Value {
     let mut members = vec![Element::context(0, command_path(command.path))];
-    if let Some(fields) = &command.fields {
-        members.push(Element::context(1, fields.value.clone()));
+    if let Some(fields) = command.fields {
+        members.push(Element::context(1, fields.value));
     }
     if let Some(command_ref) = command.command_ref {
         members.push(Element::context(2, Value::Unsigned(u64::from(command_ref))));
@@ -252,7 +256,7 @@ fn command_data(command: &CommandData) -> Value {
     Value::Structure(members)
 }
 
-fn answer_value(answer: &Answer) -> Value {
+fn answer_value(answer: Answer) -> Value {
     match answer {
         Answer::Command(command) => {
             Value::Structure(vec![Element::context(0, command_data(command))])
@@ -270,20 +274,21 @@ fn answer_value(answer: &Answer) -> Value {
                 status_ib.push(Element::context(1, Value::Unsigned(u64::from(cluster))));
             }
             let mut members = vec![
-                Element::context(0, command_path(*path)),
+                Element::context(0, command_path(path)),
                 Element::context(1, Value::Structure(status_ib)),
             ];
             if let Some(command_ref) = command_ref {
-                members.push(Element::context(
-                    2,
-                    Value::Unsigned(u64::from(*command_ref)),
-                ));
+                members.push(Element::context(2, Value::Unsigned(u64::from(command_ref))));
             }
             Value::Structure(vec![Element::context(1, Value::Structure(members))])
         }
     }
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a TryFromIntError says only that the value does not fit, which the refusal says"
+)]
 fn unsigned<T: TryFrom<u64>>(parent: &Element, tag: u8, what: &str) -> Result<T, InvokeError> {
     let value = parent
         .member(tag)
@@ -310,23 +315,24 @@ fn read_command_path(parent: &Element) -> Result<CommandPath, InvokeError> {
     })
 }
 
-fn read_command_data(element: &Element) -> Result<CommandData, InvokeError> {
-    let fields = match element.member(1) {
+/// A command read out of `element`, its fields moved, never copied.
+fn read_command_data(mut element: Element) -> Result<CommandData, InvokeError> {
+    let fields = match element.take_member(1) {
         Some(fields) if matches!(fields.value, Value::Structure(_)) => {
-            Some(Element::new(Tag::Anonymous, fields.value.clone()))
+            Some(Element::new(Tag::Anonymous, fields.value))
         }
         Some(_) => return Err(shape("CommandFields is not a structure")),
         None => None,
     };
     Ok(CommandData {
-        path: read_command_path(element)?,
+        path: read_command_path(&element)?,
         fields,
-        command_ref: optional_ref(element)?,
+        command_ref: optional_ref(&element)?,
     })
 }
 
-fn read_answer(element: &Element) -> Result<Answer, InvokeError> {
-    if let Some(command) = element.member(0) {
+fn read_answer(mut element: Element) -> Result<Answer, InvokeError> {
+    if let Some(command) = element.take_member(0) {
         return Ok(Answer::Command(read_command_data(command)?));
     }
     let status_ib = element
@@ -359,6 +365,8 @@ mod tests {
         command: 0x02,
     };
 
+    const DECODED: &str = "what was encoded should decode";
+
     fn level_fields() -> Element {
         Element::new(
             Tag::Anonymous,
@@ -385,14 +393,17 @@ mod tests {
             }],
             revision: INTERACTION_MODEL_REVISION,
         };
-        let bytes = request.encode();
-        assert_eq!(InvokeRequest::decode(&bytes).expect("decode"), request);
+        let bytes = request.clone().encode();
+        assert_eq!(InvokeRequest::decode(&bytes).expect(DECODED), request);
         let bare = InvokeRequest::of(CommandData {
             path: TOGGLE,
             fields: None,
             command_ref: None,
         });
-        assert_eq!(InvokeRequest::decode(&bare.encode()).expect("decode"), bare);
+        assert_eq!(
+            InvokeRequest::decode(&bare.clone().encode()).expect(DECODED),
+            bare
+        );
     }
 
     #[test]
@@ -421,7 +432,7 @@ mod tests {
             command_ref: Some(1),
         });
         assert_eq!(
-            InvokeResponse::decode(&status.encode()).expect("decode"),
+            InvokeResponse::decode(&status.clone().encode()).expect(DECODED),
             status
         );
         let command = InvokeResponse::of(Answer::Command(CommandData {
@@ -430,7 +441,7 @@ mod tests {
             command_ref: None,
         }));
         assert_eq!(
-            InvokeResponse::decode(&command.encode()).expect("decode"),
+            InvokeResponse::decode(&command.clone().encode()).expect(DECODED),
             command
         );
     }

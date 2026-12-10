@@ -21,6 +21,8 @@
 pub mod invoke;
 pub mod tlv;
 
+use std::borrow::Cow;
+
 use invoke::{Answer, CommandData, CommandPath, InvokeRequest, InvokeResponse, Status};
 use logic::{
     Arrival, Fault, Header, Invocation, Logic, LogicError, OperationName, Outcome, Reply, Request,
@@ -37,6 +39,7 @@ const INVOKE_REQUEST_OPCODE: &str = "8";
 const INVOKE_RESPONSE_OPCODE: &str = "9";
 
 /// The Matter technology.
+#[derive(Debug)]
 pub struct Matter;
 
 /// A cluster's id and name, and the commands it defines by id and name.
@@ -163,14 +166,14 @@ fn parse_id(text: &str) -> Option<u32> {
 }
 
 /// The cluster's name, or its hex id where this technology has no name.
-fn cluster_name(id: u32) -> String {
-    cluster(id).map_or_else(|| format!("0x{id:04X}"), |entry| entry.1.to_string())
+fn cluster_name(id: u32) -> Cow<'static, str> {
+    cluster(id).map_or_else(|| format!("0x{id:04X}").into(), |entry| entry.1.into())
 }
 
-fn command_name(cluster_id: u32, id: u32) -> String {
+fn command_name(cluster_id: u32, id: u32) -> Cow<'static, str> {
     cluster(cluster_id)
         .and_then(|entry| entry.2.iter().find(|command| command.0 == id))
-        .map_or_else(|| format!("0x{id:02X}"), |command| command.1.to_string())
+        .map_or_else(|| format!("0x{id:02X}").into(), |command| command.1.into())
 }
 
 fn cluster_id(name: &str) -> Result<u32, LogicError> {
@@ -196,8 +199,8 @@ fn command_id(cluster_id: u32, name: &str) -> Result<u32, LogicError> {
 }
 
 fn parameter<'a>(invocation: &'a Invocation, name: &str) -> Option<&'a str> {
-    let parameter = invocation.parameters.iter().find(|p| p.name == name);
-    parameter.map(|p| p.value.as_str())
+    let parameter = invocation.parameters.iter().find(|p| p.name == name)?;
+    Some(&parameter.value)
 }
 
 /// The command path an invocation names: the operation and its `endpoint`.
@@ -206,7 +209,8 @@ fn path_of(invocation: &Invocation) -> Result<CommandPath, LogicError> {
         .ok_or_else(|| LogicError::new("the invocation names no endpoint"))?;
     let endpoint = endpoint
         .parse()
-        .map_err(|_| LogicError::new(format!("endpoint {endpoint:?} is not a number")))?;
+        .ok()
+        .ok_or_else(|| LogicError::new(format!("endpoint {endpoint:?} is not a number")))?;
     let cluster = cluster_id(&invocation.operation.service)?;
     Ok(CommandPath {
         endpoint,
@@ -231,8 +235,7 @@ fn parameters_of(command: &CommandData, request: &InvokeRequest) -> Vec<Header> 
 
 /// Command fields as a Stream: the structure's bytes, or none.
 fn stream_of(model: &Stream, fields: Option<&Element>) -> Stream {
-    let bytes = fields.map_or_default(tlv::encode);
-    Stream::new(model.id(), bytes, Some(MEDIA_TYPE.to_string()))
+    message(model, fields.map_or_default(tlv::encode))
 }
 
 /// A Stream as command fields: none when empty, else its TLV structure.
@@ -251,12 +254,12 @@ fn fields_of(stream: &Stream) -> Result<Option<Element>, LogicError> {
 /// A status as the estate's fault: the general status by name or hex, and
 /// the cluster status after a slash where there is one.
 fn fault_of(status: Status) -> Fault {
-    let general = STATUSES
+    let general: Cow<'_, str> = STATUSES
         .iter()
         .find(|entry| entry.0 == status.general)
         .map_or_else(
-            || format!("0x{:02X}", status.general),
-            |entry| entry.1.to_string(),
+            || format!("0x{:02X}", status.general).into(),
+            |entry| entry.1.into(),
         );
     let cluster = status
         .cluster
@@ -288,8 +291,8 @@ fn status_of(fault: &Fault) -> Result<Status, LogicError> {
     Ok(Status { general, cluster })
 }
 
-fn message(id: &Stream, bytes: Vec<u8>) -> Stream {
-    Stream::new(id.id(), bytes, Some(MEDIA_TYPE.to_string()))
+fn message(model: &Stream, bytes: Vec<u8>) -> Stream {
+    Stream::new(model.id(), bytes, Some(MEDIA_TYPE.to_string()))
 }
 
 fn headers(opcode: &str) -> Vec<Header> {
@@ -407,6 +410,9 @@ mod tests {
         command: 0x00,
     };
 
+    const HELD: &str = "a Stream in memory should be held";
+    const ANSWERED: &str = "an answer should be read";
+
     fn stream(bytes: Vec<u8>) -> Stream {
         Stream::new(StreamId::new(1), bytes, Some(MEDIA_TYPE.to_string()))
     }
@@ -425,7 +431,9 @@ mod tests {
             headers: &[],
             body,
         };
-        Matter.invocation(&arrival).expect("invocation")
+        Matter
+            .invocation(&arrival)
+            .expect("an invoke request should name its command")
     }
 
     #[test]
@@ -442,7 +450,7 @@ mod tests {
             OperationName::new("LevelControl", "MoveToLevel")
         );
         assert_eq!(
-            invocation.arguments.load().expect("held"),
+            invocation.arguments.load().expect(HELD),
             tlv::encode(&level())
         );
         assert_eq!(invocation.arguments.media_type(), Some(MEDIA_TYPE));
@@ -477,11 +485,14 @@ mod tests {
         });
         let invocation = invocation_of(&stream(request.encode()));
         let answered = |outcome: &Outcome| {
-            let reply = Matter.reply(&invocation, outcome).expect("reply");
+            let reply = Matter
+                .reply(&invocation, outcome)
+                .expect("an outcome should be written back");
             assert!(reply.headers.contains(&Header::new(OPCODE_HEADER, "9")));
-            let response =
-                InvokeResponse::decode(reply.body.load().expect("held")).expect("decode");
-            response.answers.into_iter().next().expect("one answer")
+            let response = InvokeResponse::decode(reply.body.load().expect(HELD))
+                .expect("the reply should be an invoke response");
+            let mut answers = response.answers.into_iter();
+            answers.next().expect("the response should hold one answer")
         };
         let fields = answered(&Outcome::Result(stream(tlv::encode(&level()))));
         assert_eq!(
@@ -523,11 +534,14 @@ mod tests {
             parameters: vec![Header::new("endpoint", "2")],
             contract: None,
         };
-        let request = Matter.request(&invocation).expect("request");
+        let request = Matter
+            .request(&invocation)
+            .expect("an invocation should be written as a request");
         assert_eq!(request.target, "2/OnOff/Toggle");
         assert_eq!(request.method, "invoke");
         assert!(request.headers.contains(&Header::new(OPCODE_HEADER, "8")));
-        let decoded = InvokeRequest::decode(request.body.load().expect("held")).expect("decode");
+        let decoded = InvokeRequest::decode(request.body.load().expect(HELD))
+            .expect("the request should be an invoke request");
         assert_eq!(
             decoded.commands,
             vec![CommandData {
@@ -550,7 +564,7 @@ mod tests {
             status: Status::general(Status::SUCCESS),
             command_ref: None,
         });
-        match Matter.outcome(&invocation, &succeeded).expect("outcome") {
+        match Matter.outcome(&invocation, &succeeded).expect(ANSWERED) {
             Outcome::Result(result) => assert!(result.is_empty()),
             Outcome::Fault(fault) => panic!("unexpected {fault:?}"),
         }
@@ -559,9 +573,9 @@ mod tests {
             fields: Some(level()),
             command_ref: None,
         }));
-        match Matter.outcome(&invocation, &answered).expect("outcome") {
+        match Matter.outcome(&invocation, &answered).expect(ANSWERED) {
             Outcome::Result(result) => {
-                assert_eq!(result.load().expect("held"), tlv::encode(&level()));
+                assert_eq!(result.load().expect(HELD), tlv::encode(&level()));
             }
             Outcome::Fault(fault) => panic!("unexpected {fault:?}"),
         }
@@ -573,7 +587,7 @@ mod tests {
             },
             command_ref: None,
         });
-        match Matter.outcome(&invocation, &refused).expect("outcome") {
+        match Matter.outcome(&invocation, &refused).expect(ANSWERED) {
             Outcome::Fault(fault) => assert_eq!(fault.code, "FAILURE/0x02"),
             Outcome::Result(_) => panic!("expected a fault"),
         }
@@ -588,7 +602,9 @@ mod tests {
             headers: &[],
             body: &garbage,
         };
-        let refused = Matter.invocation(&arrival).expect_err("garbage");
+        let refused = Matter
+            .invocation(&arrival)
+            .expect_err("bytes that are no invoke request should be refused");
         assert!(refused.to_string().starts_with("not an invoke request"));
         let mut two = InvokeRequest::of(CommandData {
             path: MOVE_TO_LEVEL,

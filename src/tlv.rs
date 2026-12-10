@@ -9,9 +9,18 @@
 //! written with its writer; what a control byte, a tag and a length mean is
 //! Matter's, here.
 
+// A Party's bytes are read here: every offset, length and index is checked
+// and refused when it does not fit, never wrapped or a panic; the tests'
+// own made-up bytes are left to them.
+#![cfg_attr(
+    not(test),
+    warn(clippy::arithmetic_side_effects, clippy::indexing_slicing)
+)]
+
+mod write;
+
 use codec::CodecError;
 use codec::cursor::Cursor;
-use codec::writer::ByteWriter;
 
 /// Where an element's tag comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,6 +95,31 @@ impl Element {
         }
     }
 
+    /// The elements of a structure, array or list, moved out of it.
+    #[must_use]
+    pub fn into_members(self) -> Option<Vec<Element>> {
+        match self.value {
+            Value::Structure(members) | Value::Array(members) | Value::List(members) => {
+                Some(members)
+            }
+            _ => None,
+        }
+    }
+
+    /// The member of a container carrying context tag `number`, taken out
+    /// of it, if any: what is read is moved, never copied.
+    pub fn take_member(&mut self, number: u8) -> Option<Element> {
+        let (Value::Structure(members) | Value::Array(members) | Value::List(members)) =
+            &mut self.value
+        else {
+            return None;
+        };
+        let at = members
+            .iter()
+            .position(|element| element.tag == Tag::Context(number))?;
+        Some(members.remove(at))
+    }
+
     #[must_use]
     pub fn as_unsigned(&self) -> Option<u64> {
         match self.value {
@@ -134,7 +168,7 @@ const END_OF_CONTAINER: u8 = 0x18;
 #[must_use]
 pub fn encode(element: &Element) -> Vec<u8> {
     let mut out = Vec::new();
-    write(element, &mut out);
+    write::write(element, &mut out);
     out
 }
 
@@ -157,114 +191,6 @@ pub fn decode(bytes: &[u8]) -> Result<Element, TlvError> {
     Ok(element)
 }
 
-fn write(element: &Element, out: &mut Vec<u8>) {
-    let (control, tag_bytes) = tag_bytes(element.tag);
-    let control_at = out.len();
-    out.push(control);
-    out.extend_from_slice(&tag_bytes);
-    let element_type = match &element.value {
-        Value::Signed(n) => write_signed(*n, out),
-        Value::Unsigned(n) => write_unsigned(*n, out),
-        Value::Bool(false) => 0x08,
-        Value::Bool(true) => 0x09,
-        Value::Float(f) => {
-            out.f32_le(*f);
-            0x0A
-        }
-        Value::Double(f) => {
-            out.f64_le(*f);
-            0x0B
-        }
-        Value::Utf8(text) => 0x0C + write_length(text.as_bytes(), out),
-        Value::Octets(bytes) => 0x10 + write_length(bytes, out),
-        Value::Null => 0x14,
-        Value::Structure(members) => write_container(members, out, 0x15),
-        Value::Array(members) => write_container(members, out, 0x16),
-        Value::List(members) => write_container(members, out, 0x17),
-    };
-    out[control_at] |= element_type;
-}
-
-fn tag_bytes(tag: Tag) -> (u8, Vec<u8>) {
-    match tag {
-        Tag::Anonymous => (0x00, Vec::new()),
-        Tag::Context(n) => (0x20, vec![n]),
-        Tag::Common(n) => profile_tag(0x40, n),
-        Tag::Implicit(n) => profile_tag(0x80, n),
-        Tag::FullyQualified {
-            vendor,
-            profile,
-            number,
-        } => {
-            let (control, number_bytes) = profile_tag(0xC0, number);
-            let mut bytes = vendor.to_le_bytes().to_vec();
-            bytes.extend_from_slice(&profile.to_le_bytes());
-            bytes.extend_from_slice(&number_bytes);
-            (control, bytes)
-        }
-    }
-}
-
-fn profile_tag(short_control: u8, number: u32) -> (u8, Vec<u8>) {
-    match u16::try_from(number) {
-        Ok(short) => (short_control, short.to_le_bytes().to_vec()),
-        Err(_) => (short_control + 0x20, number.to_le_bytes().to_vec()),
-    }
-}
-
-/// The narrowest of one, two, four or eight little-endian bytes that holds
-/// `n`; returns the element type.
-fn write_signed(n: i64, out: &mut Vec<u8>) -> u8 {
-    let width = match n {
-        n if i8::try_from(n).is_ok() => 0,
-        n if i16::try_from(n).is_ok() => 1,
-        n if i32::try_from(n).is_ok() => 2,
-        _ => 3,
-    };
-    out.extend_from_slice(&n.to_le_bytes()[..1 << width]);
-    width
-}
-
-fn write_unsigned(n: u64, out: &mut Vec<u8>) -> u8 {
-    let width = match n {
-        n if u8::try_from(n).is_ok() => 0,
-        n if u16::try_from(n).is_ok() => 1,
-        n if u32::try_from(n).is_ok() => 2,
-        _ => 3,
-    };
-    out.extend_from_slice(&n.to_le_bytes()[..1 << width]);
-    0x04 + width
-}
-
-/// The length prefix and the bytes; returns the width's offset into the
-/// element type, 0 to 3.
-fn write_length(bytes: &[u8], out: &mut Vec<u8>) -> u8 {
-    let length = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-    let width = if let Ok(v) = u8::try_from(length) {
-        out.push(v);
-        0
-    } else if let Ok(v) = u16::try_from(length) {
-        out.u16_le(v);
-        1
-    } else if let Ok(v) = u32::try_from(length) {
-        out.u32_le(v);
-        2
-    } else {
-        out.u64_le(length);
-        3
-    };
-    out.extend_from_slice(bytes);
-    width
-}
-
-fn write_container(members: &[Element], out: &mut Vec<u8>, element_type: u8) -> u8 {
-    for member in members {
-        write(member, out);
-    }
-    out.push(END_OF_CONTAINER);
-    element_type
-}
-
 /// Where a refused read stopped: codec's cursor does not move on a refusal,
 /// so its position is the offset the bytes ran out at.
 fn refused(at: usize) -> impl FnOnce(CodecError) -> TlvError {
@@ -273,26 +199,45 @@ fn refused(at: usize) -> impl FnOnce(CodecError) -> TlvError {
 
 /// `width` little-endian bytes, zero-extended.
 fn unsigned(cursor: &mut Cursor<'_>, width: usize) -> Result<u64, TlvError> {
-    let mut buffer = [0u8; 8];
-    buffer[..width].copy_from_slice(cursor.take(width).map_err(refused(cursor.position()))?);
-    Ok(u64::from_le_bytes(buffer))
+    let bytes = cursor.take(width).map_err(refused(cursor.position()))?;
+    Ok(u64::from_le_bytes(extended(bytes, 0x00)))
 }
 
 /// `width` little-endian bytes, sign-extended.
 fn signed(cursor: &mut Cursor<'_>, width: usize) -> Result<i64, TlvError> {
     let bytes = cursor.take(width).map_err(refused(cursor.position()))?;
-    let fill = if bytes.last().is_some_and(|b| b & 0x80 != 0) {
-        0xFF
-    } else {
-        0x00
-    };
+    let negative = bytes.last().is_some_and(|b| b & 0x80 != 0);
+    let fill = if negative { 0xFF } else { 0x00 };
+    Ok(i64::from_le_bytes(extended(bytes, fill)))
+}
+
+/// Little-endian `bytes` as eight, the bytes past them `fill`: every width
+/// read here is one, two, four or eight.
+fn extended(bytes: &[u8], fill: u8) -> [u8; 8] {
     let mut buffer = [fill; 8];
-    buffer[..width].copy_from_slice(bytes);
-    Ok(i64::from_le_bytes(buffer))
+    for (slot, byte) in buffer.iter_mut().zip(bytes) {
+        *slot = *byte;
+    }
+    buffer
+}
+
+/// The width an element type's low two bits name: one, two, four or eight
+/// bytes.
+const fn width(element_type: u8) -> usize {
+    match element_type & 0x03 {
+        0 => 1,
+        1 => 2,
+        2 => 4,
+        _ => 8,
+    }
 }
 
 /// The element at the cursor, `depth` containers down; `None` is an
 /// end-of-container.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a string's refusal is placed where the string starts, not where its UTF-8 breaks"
+)]
 fn element(cursor: &mut Cursor<'_>, depth: usize) -> Result<Option<Element>, TlvError> {
     let start = cursor.position();
     let control = cursor.byte().map_err(refused(start))?;
@@ -301,26 +246,28 @@ fn element(cursor: &mut Cursor<'_>, depth: usize) -> Result<Option<Element>, Tlv
     }
     let tag = tag(cursor, control >> 5)?;
     let element_type = control & 0x1F;
+    // A container is a level deeper, refused past codec::depth's levels long
+    // before the count could wrap.
+    let inner = depth.saturating_add(1);
     let value = match element_type {
-        0x00..=0x03 => Value::Signed(signed(cursor, 1 << element_type)?),
-        0x04..=0x07 => Value::Unsigned(unsigned(cursor, 1 << (element_type - 4))?),
+        0x00..=0x03 => Value::Signed(signed(cursor, width(element_type))?),
+        0x04..=0x07 => Value::Unsigned(unsigned(cursor, width(element_type))?),
         0x08 => Value::Bool(false),
         0x09 => Value::Bool(true),
         0x0A => Value::Float(cursor.f32_le().map_err(refused(cursor.position()))?),
         0x0B => Value::Double(cursor.f64_le().map_err(refused(cursor.position()))?),
         0x0C..=0x0F => {
             let at = cursor.position();
-            let bytes = string(cursor, 1 << (element_type - 0x0C))?;
-            Value::Utf8(
-                String::from_utf8(bytes.to_vec())
-                    .map_err(|_| TlvError::new(at, "the string is not UTF-8"))?,
-            )
+            let bytes = string(cursor, width(element_type))?;
+            let text =
+                str::from_utf8(bytes).map_err(|_| TlvError::new(at, "the string is not UTF-8"))?;
+            Value::Utf8(text.to_owned())
         }
-        0x10..=0x13 => Value::Octets(string(cursor, 1 << (element_type - 0x10))?.to_vec()),
+        0x10..=0x13 => Value::Octets(string(cursor, width(element_type))?.to_vec()),
         0x14 => Value::Null,
-        0x15 => Value::Structure(container(cursor, start, depth + 1)?),
-        0x16 => Value::Array(container(cursor, start, depth + 1)?),
-        0x17 => Value::List(container(cursor, start, depth + 1)?),
+        0x15 => Value::Structure(container(cursor, start, inner)?),
+        0x16 => Value::Array(container(cursor, start, inner)?),
+        0x17 => Value::List(container(cursor, start, inner)?),
         other => {
             return Err(TlvError::new(
                 start,
@@ -353,6 +300,10 @@ fn tag(cursor: &mut Cursor<'_>, control: u8) -> Result<Tag, TlvError> {
 }
 
 /// A tag number of two or four bytes.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a TryFromIntError says only that the value does not fit, which the refusal says"
+)]
 fn number(cursor: &mut Cursor<'_>, width: usize) -> Result<u32, TlvError> {
     let at = cursor.position();
     u32::try_from(unsigned(cursor, width)?)
@@ -360,6 +311,10 @@ fn number(cursor: &mut Cursor<'_>, width: usize) -> Result<u32, TlvError> {
 }
 
 /// A length of `width` bytes, then that many bytes.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a TryFromIntError says only that the value does not fit, which the refusal says"
+)]
 fn string<'a>(cursor: &mut Cursor<'a>, width: usize) -> Result<&'a [u8], TlvError> {
     let at = cursor.position();
     let length = usize::try_from(unsigned(cursor, width)?)
@@ -398,7 +353,8 @@ mod tests {
 
     fn round_trip(element: &Element) -> Vec<u8> {
         let bytes = encode(element);
-        assert_eq!(&decode(&bytes).expect("decode"), element, "{bytes:02X?}");
+        let decoded = decode(&bytes).expect("what was encoded should decode");
+        assert_eq!(&decoded, element, "{bytes:02X?}");
         bytes
     }
 
@@ -473,7 +429,7 @@ mod tests {
     #[test]
     fn containers_nested_past_the_estates_depth_are_refused_where_the_last_opened() {
         let deepest = codec::depth::MAX_DEPTH;
-        let read = decode(&arrays(deepest)).expect("as deep as Xmip reads");
+        let read = decode(&arrays(deepest)).expect("as deep as Xmip reads should decode");
         let mut levels = 0;
         let mut inner = &read;
         while let Some([only]) = inner.members() {
@@ -522,7 +478,9 @@ mod tests {
             Err(TlvError::new(2, "bytes continue past the element"))
         );
         assert_eq!(
-            decode(&[0x18]).expect_err("an end").to_string(),
+            decode(&[0x18])
+                .expect_err("an end-of-container alone should be refused")
+                .to_string(),
             "an end-of-container opens the bytes at offset 0"
         );
     }
