@@ -292,7 +292,7 @@ fn status_of(fault: &Fault) -> Result<Status, LogicError> {
 }
 
 fn message(model: &Stream, bytes: Vec<u8>) -> Stream {
-    Stream::new(model.id(), bytes, Some(MEDIA_TYPE.to_string()))
+    Stream::new(model.id(), bytes, Some(MEDIA_TYPE.into()))
 }
 
 fn headers(opcode: &str) -> Vec<Header> {
@@ -414,7 +414,7 @@ mod tests {
     const ANSWERED: &str = "an answer should be read";
 
     fn stream(bytes: Vec<u8>) -> Stream {
-        Stream::new(StreamId::new(1), bytes, Some(MEDIA_TYPE.to_string()))
+        Stream::new(StreamId::new(1), bytes, Some(MEDIA_TYPE.into()))
     }
 
     fn level() -> Element {
