@@ -27,7 +27,7 @@ use invoke::{Answer, CommandData, CommandPath, InvokeRequest, InvokeResponse, St
 use logic::{
     Arrival, Fault, Header, Invocation, Logic, LogicError, OperationName, Outcome, Reply, Request,
 };
-use stream::Stream;
+use stream::XmipStream;
 use tlv::{Element, Value};
 
 /// The media type of TLV bytes: a message, the arguments, a result.
@@ -234,12 +234,12 @@ fn parameters_of(command: &CommandData, request: &InvokeRequest) -> Vec<Header> 
 }
 
 /// Command fields as a Stream: the structure's bytes, or none.
-fn stream_of(model: &Stream, fields: Option<&Element>) -> Stream {
+fn stream_of(model: &XmipStream, fields: Option<&Element>) -> XmipStream {
     message(model, fields.map_or_default(tlv::encode))
 }
 
 /// A Stream as command fields: none when empty, else its TLV structure.
-fn fields_of(stream: &Stream) -> Result<Option<Element>, LogicError> {
+fn fields_of(stream: &XmipStream) -> Result<Option<Element>, LogicError> {
     if stream.is_empty() {
         return Ok(None);
     }
@@ -291,8 +291,8 @@ fn status_of(fault: &Fault) -> Result<Status, LogicError> {
     Ok(Status { general, cluster })
 }
 
-fn message(model: &Stream, bytes: Vec<u8>) -> Stream {
-    Stream::new(model.id(), bytes, Some(MEDIA_TYPE.into()))
+fn message(model: &XmipStream, bytes: Vec<u8>) -> XmipStream {
+    XmipStream::new(model.id(), bytes, Some(MEDIA_TYPE.into()))
 }
 
 fn headers(opcode: &str) -> Vec<Header> {
@@ -402,7 +402,7 @@ mod tests {
     use super::*;
     use std::assert_matches;
     use tlv::Tag;
-    use xcore::StreamId;
+    use xcore::XmipStreamId;
 
     const MOVE_TO_LEVEL: CommandPath = CommandPath {
         endpoint: 1,
@@ -413,8 +413,8 @@ mod tests {
     const HELD: &str = "a Stream in memory should be held";
     const ANSWERED: &str = "an answer should be read";
 
-    fn stream(bytes: Vec<u8>) -> Stream {
-        Stream::new(StreamId::new(1), bytes, Some(MEDIA_TYPE.into()))
+    fn stream(bytes: Vec<u8>) -> XmipStream {
+        XmipStream::new(XmipStreamId::new(1), bytes, Some(MEDIA_TYPE.into()))
     }
 
     fn level() -> Element {
@@ -424,7 +424,7 @@ mod tests {
         )
     }
 
-    fn invocation_of(body: &Stream) -> Invocation {
+    fn invocation_of(body: &XmipStream) -> Invocation {
         let arrival = Arrival {
             target: "",
             method: "",
