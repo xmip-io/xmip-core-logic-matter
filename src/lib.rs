@@ -19,6 +19,7 @@
 //! this technology names in a `matter-opcode` header — is the node's to give.
 
 pub mod invoke;
+mod names;
 pub mod tlv;
 
 use std::borrow::Cow;
@@ -27,8 +28,10 @@ use invoke::{Answer, CommandData, CommandPath, InvokeRequest, InvokeResponse, St
 use logic::{
     Arrival, Fault, Header, Invocation, Logic, LogicError, OperationName, Outcome, Reply, Request,
 };
-use stream::XmipStream;
+use names::{STATUSES, cluster_id, cluster_name, command_id, command_name, parse_id};
+use stream::{BaseStream, XmipStream};
 use tlv::{Element, Value};
+use xcore::XmipStreamId;
 
 /// The media type of TLV bytes: a message, the arguments, a result.
 pub const MEDIA_TYPE: &str = "application/vnd.matter.tlv";
@@ -41,162 +44,6 @@ const INVOKE_RESPONSE_OPCODE: &str = "9";
 /// The Matter technology.
 #[derive(Debug)]
 pub struct Matter;
-
-/// A cluster's id and name, and the commands it defines by id and name.
-type Cluster = (u32, &'static str, &'static [(u32, &'static str)]);
-
-/// Clusters this technology names; any other is named by its hex id.
-const CLUSTERS: &[Cluster] = &[
-    (
-        0x0003,
-        "Identify",
-        &[(0x00, "Identify"), (0x40, "TriggerEffect")],
-    ),
-    (
-        0x0004,
-        "Groups",
-        &[
-            (0x00, "AddGroup"),
-            (0x01, "ViewGroup"),
-            (0x02, "GetGroupMembership"),
-            (0x03, "RemoveGroup"),
-            (0x04, "RemoveAllGroups"),
-            (0x05, "AddGroupIfIdentifying"),
-        ],
-    ),
-    (
-        0x0006,
-        "OnOff",
-        &[
-            (0x00, "Off"),
-            (0x01, "On"),
-            (0x02, "Toggle"),
-            (0x40, "OffWithEffect"),
-            (0x41, "OnWithRecallGlobalScene"),
-            (0x42, "OnWithTimedOff"),
-        ],
-    ),
-    (
-        0x0008,
-        "LevelControl",
-        &[
-            (0x00, "MoveToLevel"),
-            (0x01, "Move"),
-            (0x02, "Step"),
-            (0x03, "Stop"),
-            (0x04, "MoveToLevelWithOnOff"),
-            (0x05, "MoveWithOnOff"),
-            (0x06, "StepWithOnOff"),
-            (0x07, "StopWithOnOff"),
-        ],
-    ),
-    (
-        0x003C,
-        "AdministratorCommissioning",
-        &[
-            (0x00, "OpenCommissioningWindow"),
-            (0x01, "OpenBasicCommissioningWindow"),
-            (0x02, "RevokeCommissioning"),
-        ],
-    ),
-    (
-        0x0101,
-        "DoorLock",
-        &[
-            (0x00, "LockDoor"),
-            (0x01, "UnlockDoor"),
-            (0x03, "UnlockWithTimeout"),
-        ],
-    ),
-    (
-        0x0102,
-        "WindowCovering",
-        &[
-            (0x00, "UpOrOpen"),
-            (0x01, "DownOrClose"),
-            (0x02, "StopMotion"),
-            (0x05, "GoToLiftPercentage"),
-            (0x08, "GoToTiltPercentage"),
-        ],
-    ),
-];
-
-/// The general status codes the Interaction Model defines.
-const STATUSES: &[(u8, &str)] = &[
-    (0x00, "SUCCESS"),
-    (0x01, "FAILURE"),
-    (0x7D, "INVALID_SUBSCRIPTION"),
-    (0x7E, "UNSUPPORTED_ACCESS"),
-    (0x7F, "UNSUPPORTED_ENDPOINT"),
-    (0x80, "INVALID_ACTION"),
-    (0x81, "UNSUPPORTED_COMMAND"),
-    (0x85, "INVALID_COMMAND"),
-    (0x86, "UNSUPPORTED_ATTRIBUTE"),
-    (0x87, "CONSTRAINT_ERROR"),
-    (0x88, "UNSUPPORTED_WRITE"),
-    (0x89, "RESOURCE_EXHAUSTED"),
-    (0x8B, "NOT_FOUND"),
-    (0x8C, "UNREPORTABLE_ATTRIBUTE"),
-    (0x8D, "INVALID_DATA_TYPE"),
-    (0x8F, "UNSUPPORTED_READ"),
-    (0x92, "DATA_VERSION_MISMATCH"),
-    (0x94, "TIMEOUT"),
-    (0x9C, "BUSY"),
-    (0xC3, "UNSUPPORTED_CLUSTER"),
-    (0xC5, "NO_UPSTREAM_SUBSCRIPTION"),
-    (0xC6, "NEEDS_TIMED_INTERACTION"),
-    (0xC7, "UNSUPPORTED_EVENT"),
-    (0xC8, "PATHS_EXHAUSTED"),
-    (0xC9, "TIMED_REQUEST_MISMATCH"),
-    (0xCA, "FAILSAFE_REQUIRED"),
-    (0xCB, "INVALID_IN_STATE"),
-    (0xCC, "NO_COMMAND_RESPONSE"),
-];
-
-fn cluster(id: u32) -> Option<&'static Cluster> {
-    CLUSTERS.iter().find(|entry| entry.0 == id)
-}
-
-/// `0x1F` or `31` as a number.
-fn parse_id(text: &str) -> Option<u32> {
-    text.strip_prefix("0x").map_or_else(
-        || text.parse().ok(),
-        |hex| u32::from_str_radix(hex, 16).ok(),
-    )
-}
-
-/// The cluster's name, or its hex id where this technology has no name.
-fn cluster_name(id: u32) -> Cow<'static, str> {
-    cluster(id).map_or_else(|| format!("0x{id:04X}").into(), |entry| entry.1.into())
-}
-
-fn command_name(cluster_id: u32, id: u32) -> Cow<'static, str> {
-    cluster(cluster_id)
-        .and_then(|entry| entry.2.iter().find(|command| command.0 == id))
-        .map_or_else(|| format!("0x{id:02X}").into(), |command| command.1.into())
-}
-
-fn cluster_id(name: &str) -> Result<u32, LogicError> {
-    CLUSTERS
-        .iter()
-        .find(|entry| entry.1 == name)
-        .map(|entry| entry.0)
-        .or_else(|| parse_id(name))
-        .ok_or_else(|| LogicError::new(format!("{name:?} is not a cluster this node knows")))
-}
-
-fn command_id(cluster_id: u32, name: &str) -> Result<u32, LogicError> {
-    cluster(cluster_id)
-        .and_then(|entry| entry.2.iter().find(|command| command.1 == name))
-        .map(|command| command.0)
-        .or_else(|| parse_id(name))
-        .ok_or_else(|| {
-            LogicError::new(format!(
-                "{name:?} is not a command of cluster {}",
-                cluster_name(cluster_id)
-            ))
-        })
-}
 
 fn parameter<'a>(invocation: &'a Invocation, name: &str) -> Option<&'a str> {
     let parameter = invocation.parameters.iter().find(|p| p.name == name)?;
@@ -234,8 +81,8 @@ fn parameters_of(command: &CommandData, request: &InvokeRequest) -> Vec<Header> 
 }
 
 /// Command fields as a Stream: the structure's bytes, or none.
-fn stream_of(model: &XmipStream, fields: Option<&Element>) -> XmipStream {
-    message(model, fields.map_or_default(tlv::encode))
+fn stream_of(id: XmipStreamId, fields: Option<&Element>) -> XmipStream {
+    XmipStream::of(id, None, message(fields.map_or_default(tlv::encode)))
 }
 
 /// A Stream as command fields: none when empty, else its TLV structure.
@@ -291,8 +138,8 @@ fn status_of(fault: &Fault) -> Result<Status, LogicError> {
     Ok(Status { general, cluster })
 }
 
-fn message(model: &XmipStream, bytes: Vec<u8>) -> XmipStream {
-    XmipStream::new(model.id(), bytes, Some(MEDIA_TYPE.into()))
+fn message(bytes: Vec<u8>) -> BaseStream {
+    BaseStream::new(bytes, Some(MEDIA_TYPE.into()))
 }
 
 fn headers(opcode: &str) -> Vec<Header> {
@@ -321,7 +168,12 @@ impl Logic for Matter {
                 cluster_name(command.path.cluster),
                 command_name(command.path.cluster, command.path.command),
             ),
-            arguments: stream_of(arrival.body, command.fields.as_ref()),
+            arguments: XmipStream::of(
+                arrival.id,
+                None,
+                message(command.fields.as_ref().map_or_default(tlv::encode))
+                    .with_context_of(arrival.body),
+            ),
             parameters: parameters_of(command, &request),
             contract: None,
         })
@@ -352,7 +204,7 @@ impl Logic for Matter {
         Ok(Reply {
             trailers: Vec::new(),
             headers: headers(INVOKE_RESPONSE_OPCODE),
-            body: message(&invocation.arguments, InvokeResponse::of(answer).encode()),
+            body: message(InvokeResponse::of(answer).encode()),
         })
     }
 
@@ -374,11 +226,16 @@ impl Logic for Matter {
             ),
             method: "invoke".to_string(),
             headers: headers(INVOKE_REQUEST_OPCODE),
-            body: message(&invocation.arguments, request.encode()),
+            body: message(request.encode()),
         })
     }
 
-    fn outcome(&self, invocation: &Invocation, reply: &Reply) -> Result<Outcome, LogicError> {
+    fn outcome(
+        &self,
+        _invocation: &Invocation,
+        reply: &Reply,
+        id: XmipStreamId,
+    ) -> Result<Outcome, LogicError> {
         let response = InvokeResponse::decode(reply.body.load()?)
             .map_err(|error| LogicError::new(format!("not an invoke response: {error}")))?;
         let answer = response
@@ -386,11 +243,9 @@ impl Logic for Matter {
             .first()
             .ok_or_else(|| LogicError::new("the invoke response answers nothing"))?;
         Ok(match answer {
-            Answer::Command(command) => {
-                Outcome::Result(stream_of(&invocation.arguments, command.fields.as_ref()))
-            }
+            Answer::Command(command) => Outcome::Result(stream_of(id, command.fields.as_ref())),
             Answer::Status { status, .. } if status.is_success() => {
-                Outcome::Result(stream_of(&invocation.arguments, None))
+                Outcome::Result(stream_of(id, None))
             }
             Answer::Status { status, .. } => Outcome::Fault(fault_of(*status)),
         })
@@ -402,7 +257,8 @@ mod tests {
     use super::*;
     use std::assert_matches;
     use tlv::Tag;
-    use xcore::XmipStreamId;
+
+    const ID: XmipStreamId = XmipStreamId::new(1);
 
     const MOVE_TO_LEVEL: CommandPath = CommandPath {
         endpoint: 1,
@@ -413,8 +269,12 @@ mod tests {
     const HELD: &str = "a Stream in memory should be held";
     const ANSWERED: &str = "an answer should be read";
 
+    fn base(bytes: Vec<u8>) -> BaseStream {
+        BaseStream::new(bytes, Some(MEDIA_TYPE.into()))
+    }
+
     fn stream(bytes: Vec<u8>) -> XmipStream {
-        XmipStream::new(XmipStreamId::new(1), bytes, Some(MEDIA_TYPE.into()))
+        XmipStream::of(ID, None, base(bytes))
     }
 
     fn level() -> Element {
@@ -424,8 +284,9 @@ mod tests {
         )
     }
 
-    fn invocation_of(body: &XmipStream) -> Invocation {
+    fn invocation_of(body: &BaseStream) -> Invocation {
         let arrival = Arrival {
+            id: ID,
             target: "",
             method: "",
             headers: &[],
@@ -444,7 +305,7 @@ mod tests {
             command_ref: Some(3),
         });
         request.timed_request = true;
-        let invocation = invocation_of(&stream(request.encode()));
+        let invocation = invocation_of(&base(request.encode()));
         assert_eq!(
             invocation.operation,
             OperationName::new("LevelControl", "MoveToLevel")
@@ -471,7 +332,7 @@ mod tests {
             fields: None,
             command_ref: None,
         });
-        let invocation = invocation_of(&stream(unknown.encode()));
+        let invocation = invocation_of(&base(unknown.encode()));
         assert_eq!(invocation.operation, OperationName::new("0xFC01", "0x11"));
         assert!(invocation.arguments.is_empty());
     }
@@ -483,7 +344,7 @@ mod tests {
             fields: Some(level()),
             command_ref: None,
         });
-        let invocation = invocation_of(&stream(request.encode()));
+        let invocation = invocation_of(&base(request.encode()));
         let answered = |outcome: &Outcome| {
             let reply = Matter
                 .reply(&invocation, outcome)
@@ -557,14 +418,14 @@ mod tests {
         let reply_of = |answer: Answer| Reply {
             trailers: Vec::new(),
             headers: Vec::new(),
-            body: stream(InvokeResponse::of(answer).encode()),
+            body: base(InvokeResponse::of(answer).encode()),
         };
         let succeeded = reply_of(Answer::Status {
             path: decoded.commands[0].path,
             status: Status::general(Status::SUCCESS),
             command_ref: None,
         });
-        match Matter.outcome(&invocation, &succeeded).expect(ANSWERED) {
+        match Matter.outcome(&invocation, &succeeded, ID).expect(ANSWERED) {
             Outcome::Result(result) => assert!(result.is_empty()),
             Outcome::Fault(fault) => panic!("unexpected {fault:?}"),
         }
@@ -573,7 +434,7 @@ mod tests {
             fields: Some(level()),
             command_ref: None,
         }));
-        match Matter.outcome(&invocation, &answered).expect(ANSWERED) {
+        match Matter.outcome(&invocation, &answered, ID).expect(ANSWERED) {
             Outcome::Result(result) => {
                 assert_eq!(result.load().expect(HELD), tlv::encode(&level()));
             }
@@ -587,7 +448,7 @@ mod tests {
             },
             command_ref: None,
         });
-        match Matter.outcome(&invocation, &refused).expect(ANSWERED) {
+        match Matter.outcome(&invocation, &refused, ID).expect(ANSWERED) {
             Outcome::Fault(fault) => assert_eq!(fault.code, "FAILURE/0x02"),
             Outcome::Result(_) => panic!("expected a fault"),
         }
@@ -595,8 +456,9 @@ mod tests {
 
     #[test]
     fn what_is_not_one_command_in_an_invoke_request_is_refused() {
-        let garbage = stream(vec![0x15, 0x24]);
+        let garbage = base(vec![0x15, 0x24]);
         let arrival = Arrival {
+            id: ID,
             target: "",
             method: "",
             headers: &[],
@@ -612,8 +474,9 @@ mod tests {
             command_ref: None,
         });
         two.commands.push(two.commands[0].clone());
-        let two = stream(two.encode());
+        let two = base(two.encode());
         let arrival = Arrival {
+            id: ID,
             target: "",
             method: "",
             headers: &[],
